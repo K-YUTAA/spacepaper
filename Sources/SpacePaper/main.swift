@@ -133,10 +133,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showPicker(controller, menuTarget)
     }
 
-    @objc func stepWallpaper(_ sender: NSMenuItem) {
+    @objc func stepWallpaper(_ sender: NSButton) {
         guard let controller, let menuTarget else { return }
         do { try controller.choose(.step(sender.tag == 1), for: menuTarget) }
-        catch { alert(error.localizedDescription) }
+        catch {
+            item.menu?.cancelTracking()
+            alert(error.localizedDescription)
+        }
+    }
+
+    // A normal NSMenuItem action ends menu tracking. Keep both controls in
+    // one fixed row so repeated clicks keep targeting the same desktop.
+    private func navigationRow(enabled: Bool) -> NSMenuItem {
+        let row = NSStackView(frame: NSRect(x: 0, y: 0, width: 236, height: 36))
+        row.autoresizingMask = [.width]
+        row.orientation = .horizontal
+        row.distribution = .fillEqually
+        row.alignment = .centerY
+        row.spacing = 8
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        for (title, symbol, forward) in [("前の壁紙", "chevron.left", false), ("次の壁紙", "chevron.right", true)] {
+            let button = NSButton(title: title, target: self, action: #selector(stepWallpaper(_:)))
+            button.bezelStyle = .rounded
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            button.imagePosition = forward ? .imageTrailing : .imageLeading
+            button.tag = forward ? 1 : -1
+            button.isEnabled = enabled
+            row.addArrangedSubview(button)
+        }
+        let entry = NSMenuItem()
+        entry.view = row
+        return entry
     }
 
     func rebuildMenu() {
@@ -160,12 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let controller, let target = menuTarget {
             add(target.title, to: menu)
             let choices = try? controller.selection(for: target)
-            for (title, symbol, forward) in [("次の壁紙", "chevron.right", true), ("前の壁紙", "chevron.left", false)] {
-                let button = action(title, #selector(stepWallpaper(_:)), menu)
-                button.tag = forward ? 1 : -1
-                button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-                if choices?.adjacent(forward: forward) == nil { button.action = nil }
-            }
+            menu.addItem(navigationRow(enabled: choices?.adjacent(forward: true) != nil))
             let gallery = action("サムネイルから選ぶ…", #selector(openPicker), menu)
             gallery.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
         } else {

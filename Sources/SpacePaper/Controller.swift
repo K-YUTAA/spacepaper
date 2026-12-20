@@ -63,7 +63,7 @@ final class Controller {
     private var sleeping = false
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timers: [Timer] = []
-    private var pending: DispatchWorkItem?
+    private var pending: Timer?
     private var generation = 0
     private var lastError = ""
     private var totalWrites = 0
@@ -111,8 +111,10 @@ final class Controller {
     func schedule(reason: String, delay: Double = 0.6) {
         generation += 1
         let token = generation
-        pending?.cancel()
-        let work = DispatchWorkItem { [weak self] in
+        pending?.invalidate()
+        // A menu can stay open across many steps. Run the debounce and the
+        // image worker's completion during AppKit menu tracking as well.
+        let work = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
             guard let self = self, self.generation == token else { return }
             self.pending = nil; self.reconcile(reason: reason)
             // Read back again after macOS has had time to publish the new wallpaper URL.
@@ -124,7 +126,7 @@ final class Controller {
             }
         }
         pending = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        RunLoop.main.add(work, forMode: .common)
     }
 
     func reload() { forceReload = true; schedule(reason: "reload", delay: 0.1) }
@@ -173,7 +175,7 @@ final class Controller {
 
     func setPaused(_ value: Bool) throws {
         try store.update { $0.paused = value }
-        generation += 1; pending?.cancel(); pending = nil
+        generation += 1; pending?.invalidate(); pending = nil
         if value { summary = "一時停止中"; detail = ""; publish(reason: "pause", visible: []) }
         else { schedule(reason: "resume", delay: 0.1) }
     }
@@ -222,7 +224,7 @@ final class Controller {
             imageQueue.async { [weak self] in
                 guard let self = self else { return }
                 let result = Result { try autoreleasepool { try self.worker.check(state: state, urls: urls, force: force) } }
-                DispatchQueue.main.async { [weak self] in
+                RunLoop.main.perform(inModes: [.common]) { [weak self] in
                     guard let self = self else { return }
                     self.busy = false
                     defer {
