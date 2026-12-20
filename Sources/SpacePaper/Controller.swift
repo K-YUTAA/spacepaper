@@ -53,6 +53,9 @@ final class Controller {
     let store: StateStore
     let reader: SpaceReader
     private(set) var assets: [String: WallpaperAsset] = [:]
+    private var orderedImages: [WallpaperAsset] = []
+    private var readySettings: CatalogSettings?
+    var pickerDidChange: (() -> Void)?
     private(set) var summary = "起動しています…"
     private(set) var detail = ""
     private(set) var displayCount = 0
@@ -126,6 +129,48 @@ final class Controller {
 
     func reload() { forceReload = true; schedule(reason: "reload", delay: 0.1) }
 
+    func targetAtPointer() throws -> WallpaperTarget {
+        let point = NSEvent.mouseLocation
+        guard let display = try reader.read().first(where: { $0.screen.frame.contains(point) }),
+              let slot = display.currentSlot else {
+            throw AppError.message("通常のデスクトップでメニューを開いてください")
+        }
+        return WallpaperTarget(slot: slot, screen: display.screen,
+                               desktop: (display.slots.firstIndex(of: slot) ?? 0) + 1)
+    }
+
+    func selection(for target: WallpaperTarget) throws -> WallpaperSelection {
+        guard !store.state.paused else { throw AppError.message("自動変更を再開すると壁紙を選べます") }
+        guard !sleeping, readySettings == store.state.catalogSettings, !orderedImages.isEmpty else {
+            throw AppError.message(detail.isEmpty ? summary : detail)
+        }
+        let displays = try reader.read()
+        let visible = Set(displays.compactMap(\.currentSlot))
+        guard visible.contains(target.slot) else {
+            throw AppError.message("デスクトップが変わりました。メニューから選び直してください")
+        }
+        return WallpaperSelection(slot: target.slot, slots: displays.flatMap(\.slots), visible: visible,
+                                  previous: store.state.assignments, images: orderedImages)
+    }
+
+    func choose(_ choice: WallpaperChoice, for target: WallpaperTarget) throws {
+        let selection = try selection(for: target)
+        let id: String?
+        switch choice {
+        case .step(let forward): id = selection.adjacent(forward: forward)
+        case .image(let image): id = image
+        }
+        guard let id, let updated = selection.selecting(id) else {
+            throw AppError.message("切り替えられる画像がありません。画像フォルダを追加してください")
+        }
+        guard id != selection.current else { return }
+        // Commit the exchange together. Invalidate any in-flight read and use
+        // the normal backup, topology checks and read-back for the actual write.
+        try store.update { $0.assignments.merge(updated) { _, new in new } }
+        schedule(reason: "manual", delay: 0.05)
+        pickerDidChange?()
+    }
+
     func setPaused(_ value: Bool) throws {
         try store.update { $0.paused = value }
         generation += 1; pending?.cancel(); pending = nil
@@ -194,7 +239,11 @@ final class Controller {
                             guard let slot = display.currentSlot else { return true }
                             return NSWorkspace.shared.desktopImageURL(for: display.screen) == urls[slot]
                         }) else { self.needsCheck = true; return }
-                        self.assets = output.assets
+                        if self.assets != output.assets {
+                            self.orderedImages = WallpaperSelection.sorted(Array(output.assets.values))
+                            self.assets = output.assets
+                        }
+                        self.readySettings = state.catalogSettings
                         if !self.store.state.bootstrapped {
                             try self.store.update { $0.bootstrapped = true; $0.seedAssetIDs = output.seeds }
                         }
@@ -267,6 +316,7 @@ final class Controller {
         return signature(a) == signature(b)
     }
     func report(_ error: Error) {
+        readySettings = nil
         summary = "自動変更を待機中"; detail = error.localizedDescription
         if lastError != detail { log("error \(detail)"); lastError = detail }
         publish(reason: "error", visible: [], error: detail)
@@ -282,5 +332,6 @@ final class Controller {
         if let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: AppPaths.status, options: .atomic)
         }
+        pickerDidChange?()
     }
 }

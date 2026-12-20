@@ -13,7 +13,7 @@ if arguments.contains("--status") {
     if let data = try? Data(contentsOf: AppPaths.status), let text = String(data: data, encoding: .utf8) { print(text); exit(0) }
     print("SpacePaperの動作記録はまだありません"); exit(1)
 }
-for command in ["reconcile", "pause", "resume", "quit"] where arguments.contains("--\(command)") {
+for command in ["reconcile", "pause", "resume", "quit", "picker", "next", "previous"] where arguments.contains("--\(command)") {
     do { try ControlMailbox.send(command); print("SpacePaper: \(command) 完了"); exit(0) }
     catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
 }
@@ -38,10 +38,13 @@ guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
     print("SpacePaperはすでに起動しています"); exit(0)
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var controller: Controller?
     var item: NSStatusItem!
     var startupError: String?
+    private var menuTarget: WallpaperTarget?
+    private var picker: WallpaperPicker?
     var commandWatch: DispatchSourceFileSystemObject?
     let instance = RunningInstance()
 
@@ -91,6 +94,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case "pause": try controller.setPaused(true)
                 case "resume": try controller.setPaused(false)
                 case "reconcile": controller.reload()
+                case "picker": showPicker(controller, try controller.targetAtPointer())
+                case "next", "previous":
+                    try controller.choose(.step(command.name == "next"), for: controller.targetAtPointer())
                 case "quit":
                     try ControlMailbox.mailbox.acknowledge(command)
                     NSApplication.shared.terminate(nil)
@@ -111,7 +117,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         do { try operation() } catch { controller?.report(error); alert(error.localizedDescription) }
     }
 
-    func menuWillOpen(_ menu: NSMenu) { rebuildMenuContents(menu) }
+    func menuWillOpen(_ menu: NSMenu) {
+        menuTarget = try? controller?.targetAtPointer()
+        rebuildMenuContents(menu)
+    }
+
+    private func showPicker(_ controller: Controller, _ target: WallpaperTarget) {
+        picker?.close()
+        picker = WallpaperPicker(controller: controller, target: target)
+        picker?.show()
+    }
+
+    @objc func openPicker() {
+        guard let controller, let menuTarget else { return }
+        showPicker(controller, menuTarget)
+    }
+
+    @objc func stepWallpaper(_ sender: NSMenuItem) {
+        guard let controller, let menuTarget else { return }
+        do { try controller.choose(.step(sender.tag == 1), for: menuTarget) }
+        catch { alert(error.localizedDescription) }
+    }
 
     func rebuildMenu() {
         let menu = NSMenu()
@@ -129,6 +155,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !controller.store.state.folders.isEmpty {
                 add("候補: " + controller.store.state.folders.map { URL(fileURLWithPath: $0).lastPathComponent }.joined(separator: ", "), to: menu)
             }
+        }
+        menu.addItem(.separator())
+        if let controller, let target = menuTarget {
+            add(target.title, to: menu)
+            let choices = try? controller.selection(for: target)
+            for (title, symbol, forward) in [("次の壁紙", "chevron.right", true), ("前の壁紙", "chevron.left", false)] {
+                let button = action(title, #selector(stepWallpaper(_:)), menu)
+                button.tag = forward ? 1 : -1
+                button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+                if choices?.adjacent(forward: forward) == nil { button.action = nil }
+            }
+            let gallery = action("サムネイルから選ぶ…", #selector(openPicker), menu)
+            gallery.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
+        } else {
+            add("通常のデスクトップで壁紙を選べます", to: menu)
         }
         menu.addItem(.separator())
         action("今すぐ重複を確認", #selector(reconcile), menu)
@@ -203,6 +244,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func quit() { NSApplication.shared.terminate(nil) }
 }
 
-let delegate = AppDelegate()
+let delegate = MainActor.assumeIsolated { AppDelegate() }
 app.delegate = delegate
 app.run()
