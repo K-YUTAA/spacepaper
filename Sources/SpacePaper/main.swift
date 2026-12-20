@@ -38,6 +38,27 @@ guard lockFD >= 0, flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
     print("SpacePaperはすでに起動しています"); exit(0)
 }
 
+// Draw over the menu material only while interacting with this half of the row.
+private final class WallpaperStepButton: NSButton {
+    private var hovered = false { didSet { needsDisplay = true } }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        hovered = false
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true }
+    override func mouseExited(with event: NSEvent) { hovered = false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isEnabled && (hovered || isHighlighted) {
+            NSColor.labelColor.withAlphaComponent(isHighlighted ? 0.18 : 0.10).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var controller: Controller?
@@ -145,18 +166,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // A normal NSMenuItem action ends menu tracking. Keep both controls in
     // one fixed row so repeated clicks keep targeting the same desktop.
     private func navigationRow(enabled: Bool) -> NSMenuItem {
-        let row = NSStackView(frame: NSRect(x: 0, y: 0, width: 236, height: 36))
+        let row = NSStackView(frame: NSRect(x: 0, y: 0, width: 236, height: 30))
         row.autoresizingMask = [.width]
         row.orientation = .horizontal
         row.distribution = .fillEqually
         row.alignment = .centerY
-        row.spacing = 8
-        row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        row.spacing = 4
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
         for (title, symbol, forward) in [("前の壁紙", "chevron.left", false), ("次の壁紙", "chevron.right", true)] {
-            let button = NSButton(title: title, target: self, action: #selector(stepWallpaper(_:)))
-            button.bezelStyle = .rounded
+            let button = WallpaperStepButton(title: title, target: self, action: #selector(stepWallpaper(_:)))
+            button.isBordered = false
+            button.setButtonType(.momentaryChange)
+            button.contentTintColor = .labelColor
+            button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+            button.addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+                                                  owner: button, userInfo: nil))
+            button.font = .menuFont(ofSize: 0)
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             button.imagePosition = forward ? .imageTrailing : .imageLeading
+            button.imageHugsTitle = true
+            button.symbolConfiguration = .init(pointSize: 11, weight: .medium)
             button.tag = forward ? 1 : -1
             button.isEnabled = enabled
             row.addArrangedSubview(button)
